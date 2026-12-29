@@ -42,6 +42,104 @@ func TestTableCompute4682_190265(t *testing.T) {
 	testTableCompute(t, &b, &m, 10)
 }
 
+// Returns a modulus of the form 2^b-c for small c and one that is not.
+func testModuli() (special, generic *big.Int) {
+	one := big.NewInt(1)
+	special = new(big.Int).Lsh(one, 127)
+	special.Sub(special, one)
+	generic = new(big.Int).Lsh(one, 200)
+	generic.Add(generic, big.NewInt(235))
+	return
+}
+
+func checkExp(t *testing.T, table *Table, b, s, m *big.Int) {
+	t.Helper()
+	var r, want big.Int
+	want.Exp(b, s, m)
+	if ret := table.Exp(&r, s); ret != &r {
+		t.Fatalf("%v^%v mod %v: Exp returned %v instead of r", b, s, m, ret)
+	}
+	if r.Cmp(&want) != 0 {
+		t.Fatalf("%v^%v mod %v = %v != %v", b, s, m, &want, &r)
+	}
+}
+
+func TestExpAliased(t *testing.T) {
+	special, generic := testModuli()
+	b := big.NewInt(3)
+	for _, m := range []*big.Int{special, generic} {
+		var table Table
+		var want big.Int
+		table.Compute(b, m, 4)
+		x := big.NewInt(123456789)
+		want.Exp(b, x, m)
+		table.Exp(x, x)
+		if x.Cmp(&want) != 0 {
+			t.Fatalf("modulus %v: got %v, want %v", m, x, &want)
+		}
+	}
+}
+
+func TestComputeReusedTable(t *testing.T) {
+	special, generic := testModuli()
+	s := big.NewInt(123456789)
+	var table Table
+	for i, m := range []*big.Int{special, generic, special} {
+		b := big.NewInt(int64(3 + i))
+		table.Compute(b, m, 4)
+		checkExp(t, &table, b, s, m)
+	}
+}
+
+func TestExpExponentRange(t *testing.T) {
+	special, generic := testModuli()
+	one := big.NewInt(1)
+	b := big.NewInt(3)
+	for _, m := range []*big.Int{special, generic} {
+		for _, w := range []uint{1, 4, 7} {
+			var table Table
+			table.Compute(b, m, w)
+
+			// Around the point where the table no longer covers the exponent.
+			for i := m.BitLen() - 1; i < m.BitLen()+10; i++ {
+				s := new(big.Int).Lsh(one, uint(i))
+				checkExp(t, &table, b, s, m)
+				checkExp(t, &table, b, new(big.Int).Neg(s), m)
+				s.Sub(s, one)
+				checkExp(t, &table, b, s, m)
+				checkExp(t, &table, b, new(big.Int).Neg(s), m)
+			}
+			for _, s := range []int64{0, -1, -5} {
+				checkExp(t, &table, b, big.NewInt(s), m)
+			}
+		}
+	}
+}
+
+func TestExpModulusOne(t *testing.T) {
+	var table Table
+	b, m := big.NewInt(3), big.NewInt(1)
+	table.Compute(b, m, 4)
+	for _, s := range []int64{-100, -1, 0, 1, 100} {
+		checkExp(t, &table, b, big.NewInt(s), m)
+	}
+}
+
+func TestExpNoInverse(t *testing.T) {
+	var table Table
+	table.Compute(big.NewInt(2), big.NewInt(100), 4)
+	// The second exponent is too wide for the table.
+	for _, s := range []int64{-1, -1000000} {
+		r := big.NewInt(42)
+		if ret := table.Exp(r, big.NewInt(s)); ret != nil {
+			t.Fatalf("s=%v: got %v, want nil", s, ret)
+		}
+		if r.Int64() != 42 {
+			t.Fatalf("s=%v: r changed to %v", s, r)
+		}
+	}
+}
+
 func testTableCompute(t *testing.T, b, m *big.Int, nIters int) {
 	var table Table
 	table.Compute(b, m, 4)
